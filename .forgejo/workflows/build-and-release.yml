@@ -45,7 +45,7 @@ jobs:
       - name: Setup Nodejs
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: '20.15.0'
+          node-version: '20.20.2'
 
       - name: Install correct npm version
         run: npm install -g npm@10.8.1
