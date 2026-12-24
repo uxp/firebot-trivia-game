@@ -1,0 +1,86 @@
+name: Build and Draft Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [trunk]
+
+jobs:
+  checkversion:
+    name: Check Tags
+    runs-on: ci
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      scriptname: ${{ steps.getinfo.outputs.scriptname }}
+      dobuild: ${{ steps.dobuild.outputs.dobuild }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Retrieve package.json version
+        id: version
+        run: echo "version=$(node -p 'require("./package.json").version')" >> "$FORGEJO_OUTPUT"
+
+      - name: Get script name
+        id: getinfo
+        run: node ./scripts/get-info.js "$FORGEJO_OUTPUT"
+
+      - name: 'Check: package version has corresponding git tag'
+        id: dobuild
+        shell: bash
+        run: echo "dobuild=$(git show-ref --tags --verify --quiet -- "refs/tags/v${{ steps.version.outputs.version }}" && echo 0 || echo 1)" >> "$FORGEJO_OUTPUT"
+
+  buildrelease:
+    name: 'Build & Release'
+    needs: [checkversion]
+    if: needs.checkversion.outputs.dobuild == '1'
+    runs-on: ci
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Setup Nodejs
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20.15.0'
+
+      - name: Install correct npm version
+        run: npm install -g npm@10.8.1
+
+      - name: Install Project Dependencies
+        run: npm install
+
+      - name: Build
+        run: npm run build
+
+      - name: Create Release
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.checkversion.outputs.version }}"
+          SCRIPTNAME="${{ needs.checkversion.outputs.scriptname }}"
+          API_URL="${FORGEJO_API_URL:-${FORGEJO_SERVER_URL}/api/v1}"
+          API_URL="${API_URL%/}"
+
+          RELEASE_JSON=$(curl -fsS -X POST \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"tag_name\": \"v${VERSION}\",
+              \"target_commitish\": \"${FORGEJO_SHA}\",
+              \"name\": \"v${VERSION}\",
+              \"draft\": false,
+              \"prerelease\": false
+            }" \
+            "$API_URL/repos/$FORGEJO_REPOSITORY/releases")
+
+          RELEASE_ID=$(RELEASE_JSON="$RELEASE_JSON" node -e 'console.log(JSON.parse(process.env.RELEASE_JSON).id)')
+
+          curl -fsS -X POST \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -F "attachment=@dist/$SCRIPTNAME.js" \
+            "$API_URL/repos/$FORGEJO_REPOSITORY/releases/$RELEASE_ID/assets?name=$SCRIPTNAME.js"
